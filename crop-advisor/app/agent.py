@@ -46,8 +46,8 @@ if use_vertex.lower() == "true":
     except Exception:
         pass
 
-# Use gemini-2.5-flash-lite as the default model
-model_name = "gemini-2.5-flash-lite"
+# Use gemini-3.1-flash-lite as the default model
+model_name = "gemini-3.1-flash-lite"
 agent_model = Gemini(
     model=model_name,
     retry_options=types.HttpRetryOptions(attempts=10),
@@ -106,7 +106,7 @@ def weather_lookup(location: str) -> dict:
     """
     try:
         response = genai_client.models.generate_content(
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.1-flash-lite",
             contents=f"Fetch the current weather conditions and short-term forecast for {location}. Summarize it briefly and explain how it might affect farming or crop treatment urgency.",
             config=types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -136,7 +136,7 @@ def scheme_lookup(location: str, crop: str, diagnosed_issue: str) -> dict:
             f"If none are found, say so plainly."
         )
         response = genai_client.models.generate_content(
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.1-flash-lite",
             contents=prompt,
             config=types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -211,7 +211,7 @@ def run_diagnosis_with_image(tool_context: ToolContext, description: str) -> dic
             f"Format the output strictly according to the DiagnosisOutput schema."
         )
         response = genai_client.models.generate_content(
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.1-flash-lite",
             contents=[image_part, prompt],
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -263,7 +263,7 @@ def run_advisory(
             f"Format the output strictly according to the AdvisoryOutput schema."
         )
         response = genai_client.models.generate_content(
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.1-flash-lite",
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
