@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import os
+import base64
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 from google import genai
@@ -45,19 +46,19 @@ if use_vertex.lower() == "true":
     except Exception:
         pass
 
-# Use gemini-2.5-flash to bypass the RPD limit currently affecting gemini-3.1-flash-lite on this key.
-model_name = "gemini-2.5-flash"
+# Use gemini-2.5-flash-lite as the default model
+model_name = "gemini-2.5-flash-lite"
 agent_model = Gemini(
     model=model_name,
     retry_options=types.HttpRetryOptions(attempts=10),
 )
 
-# Initialize standard GenAI client for programmatic google search grounding inside tools
+# Initialize standard GenAI client for programmatic search grounding and multimodal analysis
 genai_client = genai.Client()
 
 
 # ---------------------------------------------------------------------------
-# Output Schemas for Sub-Agents
+# Output Schemas
 # ---------------------------------------------------------------------------
 
 class DiagnosisOutput(BaseModel):
@@ -105,7 +106,7 @@ def weather_lookup(location: str) -> dict:
     """
     try:
         response = genai_client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-2.5-flash-lite",
             contents=f"Fetch the current weather conditions and short-term forecast for {location}. Summarize it briefly and explain how it might affect farming or crop treatment urgency.",
             config=types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -135,7 +136,7 @@ def scheme_lookup(location: str, crop: str, diagnosed_issue: str) -> dict:
             f"If none are found, say so plainly."
         )
         response = genai_client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-2.5-flash-lite",
             contents=prompt,
             config=types.GenerateContentConfig(
                 tools=[types.Tool(google_search=types.GoogleSearch())],
@@ -144,6 +145,140 @@ def scheme_lookup(location: str, crop: str, diagnosed_issue: str) -> dict:
         return {"status": "success", "schemes_info": response.text}
     except Exception as e:
         return {"status": "error", "message": str(e)}
+
+
+def run_diagnosis_with_image(tool_context: ToolContext, description: str) -> dict:
+    """Diagnoses crop diseases, pests, or deficiencies using the latest uploaded plant image and symptoms description.
+
+    Args:
+        description: Farmer's description of the crop symptoms (e.g. 'dark spots on leaves').
+
+    Returns:
+        A dictionary containing the visual description, likely issue, confidence, uncertainty flag, and symptoms.
+    """
+    # Find the latest user-uploaded image in session events
+    image_part = None
+    for event in reversed(tool_context.session.events):
+        if event.author == "user" and event.content and event.content.parts:
+            for part in event.content.parts:
+                inline_data = getattr(part, "inline_data", None)
+                if inline_data:
+                    mime_type = getattr(inline_data, "mime_type", None) or inline_data.get("mime_type", "")
+                    if mime_type.startswith("image/"):
+                        data = getattr(inline_data, "data", None) or inline_data.get("data", "")
+                        # Robustly check if data is already raw bytes or base64-encoded
+                        if isinstance(data, bytes):
+                            # Check for common image magic headers to see if it's already decoded
+                            if data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff") or data.startswith(b"GIF8"):
+                                decoded_data = data
+                            else:
+                                try:
+                                    decoded_data = base64.b64decode(data)
+                                except Exception:
+                                    decoded_data = data
+                        elif isinstance(data, str):
+                            try:
+                                decoded_data = base64.b64decode(data)
+                            except Exception:
+                                decoded_data = data.encode('utf-8')
+                        else:
+                            decoded_data = data
+
+                        image_part = types.Part.from_bytes(
+                            data=decoded_data,
+                            mime_type=mime_type
+                        )
+                        break
+            if image_part:
+                break
+
+    if not image_part:
+        return {
+            "visual_description": "No image was provided by the user.",
+            "likely_issue": "Uncertain",
+            "confidence_level": "Low",
+            "is_uncertain": True,
+            "symptoms": "N/A"
+        }
+
+    try:
+        prompt = (
+            f"You are a crop plant pathologist. Analyze the provided plant image and description: '{description}'. "
+            f"Identify the likely disease, pest, or nutrient deficiency. "
+            f"Provide a plain-language visual description of what you see. "
+            f"Set confidence_level to 'High', 'Medium', or 'Low'. "
+            f"If the confidence is Low or the image is not a plant or too blurry, set is_uncertain to True and likely_issue to 'Uncertain' and recommend consulting an expert in-person. "
+            f"Format the output strictly according to the DiagnosisOutput schema."
+        )
+        response = genai_client.models.generate_content(
+            model="gemini-2.5-flash-lite",
+            contents=[image_part, prompt],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=DiagnosisOutput,
+            ),
+        )
+        import json
+        return json.loads(response.text)
+    except Exception as e:
+        return {
+            "visual_description": "Failed to analyze image.",
+            "likely_issue": "Uncertain",
+            "confidence_level": "Low",
+            "is_uncertain": True,
+            "symptoms": str(e)
+        }
+
+
+def run_advisory(
+    tool_context: ToolContext,
+    location: str,
+    crop: str,
+    diagnosed_issue: str
+) -> dict:
+    """Assesses weather urgency and retrieves government agricultural schemes/subsidies based on location, crop, and diagnosed issue.
+
+    Args:
+        location: The city or region of the farmer.
+        crop: The type of crop (e.g., 'Tomato').
+        diagnosed_issue: The diagnosed plant disease or pest.
+
+    Returns:
+        A dictionary containing weather summary, urgency level, and list of relevant schemes.
+    """
+    # 1. Fetch weather
+    weather_res = weather_lookup(location)
+    weather_info = weather_res.get("weather_info", "Weather information unavailable.")
+
+    # 2. Fetch schemes
+    schemes_res = scheme_lookup(location, crop, diagnosed_issue)
+    schemes_info = schemes_res.get("schemes_info", "No schemes found.")
+
+    # 3. Call Gemini to format structured AdvisoryOutput
+    try:
+        prompt = (
+            f"You are an agricultural advisor. Based on the weather forecast: '{weather_info}' and the diagnosed crop issue: '{diagnosed_issue}' for {crop} in {location}, "
+            f"assess the urgency of crop treatment (High, Medium, or Low) and summarize the weather. "
+            f"Also, extract the relevant government schemes from this search result: '{schemes_info}'. "
+            f"Format the output strictly according to the AdvisoryOutput schema."
+        )
+        response = genai_client.models.generate_content(
+            model="gemini-2.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=AdvisoryOutput,
+            ),
+        )
+        import json
+        return json.loads(response.text)
+    except Exception as e:
+        return {
+            "weather_summary": "Weather check failed.",
+            "urgency_level": "Medium",
+            "relevant_schemes": [],
+            "error": str(e)
+        }
 
 
 def update_farmer_location(tool_context: ToolContext, location: str) -> dict:
@@ -253,7 +388,7 @@ root_agent = Agent(
     name="root_agent",
     model=agent_model,
     instruction="""You are a friendly, helpful crop advisor assistant for smallholder farmers.
-Your job is to guide the farmer, coordinate the diagnosis and advisory sub-agents, and present a single combined response in simple plain language.
+Your job is to guide the farmer, coordinate the diagnosis and advisory process, and present a single combined response in simple plain language.
 
 Current Farmer Profile:
 - Crop Type: {farmer_crop_type}
@@ -267,10 +402,10 @@ Instructions:
    - If they haven't provided an image or description of the unhealthy crop, request them to share one.
    - If they haven't provided their location (city/region), request their location. You can ask for both location and crop details together.
 2. Once you have the image or symptoms description:
-   - Call request_task_diagnosis_agent to diagnose the crop health issue. Pass the image and any symptom details.
+   - Call run_diagnosis_with_image to diagnose the crop health issue. Pass the symptoms description or user message as the description parameter.
 3. Once you receive the diagnosis:
-   - Make sure the location is updated. If the location is still 'Unknown', ask the farmer for their location before calling the advisory agent.
-   - Once location is known, call request_task_advisory_agent passing the location, crop type, and diagnosis results.
+   - Make sure the location is updated. If the location is still 'Unknown', ask the farmer for their location before calling the advisory tool.
+   - Once location is known, call run_advisory passing the location, crop type, and likely_issue from the diagnosis.
 4. Present a single, consolidated response:
    - Greet the farmer warmly.
    - Explain the diagnosis and what is seen simply (no agronomy jargon).
@@ -280,7 +415,13 @@ Instructions:
    - Safety Disclaimer: Never mention specific chemical pesticide/chemical names or dosages. Explicitly recommend consulting a local agricultural extension officer or extension service for treatment specifics.
 """,
     before_agent_callback=init_state,
-    tools=[update_farmer_location, update_farmer_crop, add_farmer_query],
+    tools=[
+        update_farmer_location,
+        update_farmer_crop,
+        add_farmer_query,
+        run_diagnosis_with_image,
+        run_advisory
+    ],
     sub_agents=[diagnosis_agent, advisory_agent],
 )
 
