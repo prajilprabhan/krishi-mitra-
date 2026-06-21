@@ -1,6 +1,6 @@
-# Crop Advisor System
+# Crop Advisor
 
-This repository contains the **Crop Advisor** system, an ADK-based multi-agent assistant designed to help smallholder farmers diagnose plant health issues and receive localized, timely advice on weather urgency and government schemes.
+AI agent that diagnoses crop diseases from a photo and connects farmers to relevant weather alerts and government schemes — built for Kaggle's 5-Day AI Agents Vibe Coding Course with Google.
 
 ---
 
