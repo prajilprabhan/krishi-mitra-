@@ -50,7 +50,7 @@ To prevent Automatic Function Calling (AFC) conflicts with Vertex/Gemini's built
 
 ## ⚙️ Model Configuration
 
-During testing, we encountered `429 RESOURCE_EXHAUSTED` (rate limits) on the free tier for `gemini-3.1-flash-lite`. To ensure uninterrupted testing, we configured the project to use **`gemini-2.5-flash`** which has a separate quota pool.
+During testing, we encountered `429 RESOURCE_EXHAUSTED` (rate limits) on the free tier for `gemini-2.5-flash` and `gemini-3.1-flash-lite`. To ensure uninterrupted testing, we configured the project to use **`gemini-2.5-flash-lite`** which has a higher rate limit / separate quota pool.
 
 ---
 
